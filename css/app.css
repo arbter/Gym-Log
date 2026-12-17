@@ -158,3 +158,42 @@ img.preview, img.full { width: 100%; max-height: 52vh; object-fit: contain; bord
   padding: 10px 16px; border-radius: 20px; font-size: 14px; opacity: 0; transition: all 0.2s; z-index: 80; max-width: 90vw; text-align: center; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .error { white-space: pre-wrap; color: var(--danger); font-size: 12px; padding: 12px; }
+
+/* ---------- v3: set check-offs, exercise types, active workout, pinned search ---------- */
+.search { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 6; box-shadow: 0 0 0 8px var(--bg); }
+.tight { margin: -8px 0 4px; }
+.tag { display: inline-block; margin-left: 8px; font-size: 11px; font-weight: 700; color: var(--accent-text); background: var(--accent); padding: 2px 7px; border-radius: 8px; vertical-align: middle; }
+
+.set-block { border-radius: 12px; padding: 4px 6px; margin: 0 -6px; transition: background 0.15s; }
+.set-block.done { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.set-row .field { text-align: right; padding: 10px 8px; min-width: 0; }
+.set-row .field.clock { text-align: center; flex: 1; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
+.set-row.sub-row { margin-top: 6px; }
+.set-row.sub-row .with-unit { flex: 1; }
+.set-row.sub-row .field.narrow { width: 72px; flex: none; text-align: left; }
+.bw-tag { color: var(--sub); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.check-btn { flex: none; width: 36px; height: 36px; border-radius: 18px; border: 2px solid var(--line); background: transparent; color: transparent; font-size: 18px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.check-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+.ex-link { display: block; }
+.ex-link .chev { color: var(--sub); font-weight: 400; }
+.ex-session { margin-bottom: 0; }
+.ex-session-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 6px; }
+.ex-set { display: flex; align-items: center; gap: 10px; padding: 4px 14px; }
+.ex-session .ex-set:last-child { padding-bottom: 12px; }
+.ex-set .set-n { text-align: left; }
+
+.active-pill { display: flex; align-items: center; gap: 10px; background: var(--accent); color: var(--accent-text); padding: 10px 14px; border-radius: 12px; margin-bottom: 8px; font-size: 14px; }
+.live-dot { width: 9px; height: 9px; border-radius: 5px; background: currentColor; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.workout-clock { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+
+/* Tall sheets (exercise picker): search + filters pinned, only the list scrolls, and the sheet tracks the
+   visible area so the keyboard never pushes the search box off-screen. */
+.overlay { padding-top: env(safe-area-inset-top, 0px); }
+.sheet.tall { height: 100%; max-height: 100%; }
+.sheet.tall .sheet-body { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 8px); }
+.picker { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 10px; }
+.picker-top { flex: none; }
+.picker-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }

@@ -47,6 +47,15 @@ export const KINDS = [
 ];
 export const kindInfo = (name) => KINDS.find((k) => k.name === name) || { name, unit: '', type: 'other' };
 
+// Exercise types decide which fields a set has and how its volume is counted.
+export const TYPES = [
+  { id: 'normal', label: 'Normal', hint: 'Weight × reps. Volume = weight × reps.' },
+  { id: 'bodyweight', label: 'Bodyweight', hint: 'Reps, with optional added weight. Volume = (your body weight + added weight) × reps.' },
+  { id: 'isometric', label: 'Isometric', hint: 'A timed hold (plank, wall sit), with optional added weight. Counted as time under tension, not pounds.' },
+  { id: 'cardio', label: 'Cardio', hint: 'Time and distance. Counted as time and distance, not pounds.' },
+];
+export const typeLabel = (id) => TYPES.find((t) => t.id === id)?.label || 'Normal';
+
 export function num(v) {
   if (v == null || Number.isNaN(v)) return '';
   return Number.isInteger(v) ? String(v) : (Math.round(v * 10) / 10).toString();
@@ -65,6 +74,27 @@ export function duration(sec) {
   const hh = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), ss = sec % 60;
   const p = (n) => String(n).padStart(2, '0');
   return hh > 0 ? `${hh}:${p(mm)}:${p(ss)}` : `${mm}:${p(ss)}`;
+}
+
+/** hh:mm:ss.cc (hundredths of a second) */
+export function formatClock(sec) {
+  const total = Math.max(0, Math.round((sec || 0) * 100));
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(Math.floor(total / 360000))}:${p(Math.floor(total / 6000) % 60)}:${p(Math.floor(total / 100) % 60)}.${p(total % 100)}`;
+}
+
+/** Stopwatch-style entry: every typed digit shifts in from the right of hhmmsscc. */
+export function clockFromDigits(text) {
+  const d = String(text).replace(/\D/g, '').slice(-8).padStart(8, '0');
+  const seconds = Number(d.slice(0, 2)) * 3600 + Number(d.slice(2, 4)) * 60 + Number(d.slice(4, 6)) + Number(d.slice(6, 8)) / 100;
+  return { text: `${d.slice(0, 2)}:${d.slice(2, 4)}:${d.slice(4, 6)}.${d.slice(6, 8)}`, seconds };
+}
+
+/** Short form for lists: 10:00, 1:02:03 or 10:00.25 */
+export function clockCompact(sec) {
+  const cs = Math.round((sec % 1) * 100);
+  const whole = Math.floor(sec + (cs === 100 ? 1 : 0));
+  return cs && cs < 100 ? `${duration(whole)}.${String(cs).padStart(2, '0')}` : duration(whole);
 }
 
 /** "m:ss", "h:mm:ss" or plain minutes. */

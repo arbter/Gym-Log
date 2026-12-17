@@ -1,7 +1,7 @@
 // In-memory data model backed by IndexedDB. Everything is loaded at startup (a few thousand rows)
 // so views can query synchronously.
 import * as db from './db.js';
-import { csvEscape, duration, num, debounce, kindInfo, dayKey } from './util.js';
+import { csvEscape, duration, num, debounce, kindInfo, dayKey, formatClock, clockCompact } from './util.js';
 
 export const S = { workouts: [], measurements: [], exercises: [], photos: [], meta: {} };
 
@@ -64,24 +64,46 @@ async function seedLibrary() {
   S.exercises.push(...add);
 }
 
-/** Every logged exercise gets a library entry (group "Other" if unknown). */
+const BODYWEIGHT_NAME = /pull[- ]?up|chin[- ]?up|push[- ]?up|\bdips?\b|sit[- ]?up|crunch|leg raise|knee raise|inverted row|nordic|dragon flag|glute bridge|dead bug|ab wheel|burpee/i;
+
+/** Every logged exercise gets a library entry; every entry gets a type (normal / bodyweight / isometric / cardio). */
 export async function ensureExercises() {
   const have = new Set(S.exercises.map((e) => e.name));
-  const add = [];
+  const stats = new Map();
   for (const w of S.workouts) {
     for (const s of w.sets) {
-      if (!have.has(s.exercise)) {
-        have.add(s.exercise);
-        add.push({ name: s.exercise, group: 'Other', timed: s.seconds != null || s.distance != null });
-      }
+      const st = stats.get(s.exercise) || { n: 0, noWeight: 0, time: false, dist: false };
+      st.n++;
+      if (s.weight == null || s.weight === 0) st.noWeight++;
+      if (s.seconds != null) st.time = true;
+      if (s.distance != null) st.dist = true;
+      stats.set(s.exercise, st);
     }
   }
-  if (add.length) { await db.putMany('exercises', add); S.exercises.push(...add); }
+  const touched = [];
+  for (const [name, st] of stats) {
+    if (!have.has(name)) {
+      const e = { name, group: 'Other', timed: st.time || st.dist };
+      S.exercises.push(e); touched.push(e); have.add(name);
+    }
+  }
+  for (const e of S.exercises) {
+    if (e.type) continue;
+    const st = stats.get(e.name);
+    if (e.group === 'Cardio' || st?.dist) e.type = 'cardio';
+    else if (st?.time || e.timed) e.type = 'isometric';
+    else if (st ? st.noWeight / st.n >= 0.5 : BODYWEIGHT_NAME.test(e.name) && !/machine|cable|weighted/i.test(e.name)) e.type = 'bodyweight';
+    else e.type = 'normal';
+    touched.push(e);
+  }
+  if (touched.length) await db.putMany('exercises', [...new Set(touched)]);
+  invalidate();
 }
 
 export async function eraseAll() {
   await db.clearStore('workouts'); await db.clearStore('measurements'); await db.clearStore('photos');
   S.workouts = []; S.measurements = []; S.photos = [];
+  invalidate();
 }
 
 // ---------- workouts ----------
@@ -120,36 +142,89 @@ export function exerciseGroups(w) {
   return [...map.values()];
 }
 
-export const isTimed = (s) => s.seconds != null || s.distance != null;
-export const volume = (w) => w.sets.reduce((a, s) => a + (s.weight || 0) * (s.reps || 0), 0);
-export const e1rm = (s) => (!s.weight || s.weight <= 0 || !s.reps || s.reps <= 0 ? null : s.reps === 1 ? s.weight : s.weight * (1 + s.reps / 30));
+// A set only counts (volume, history, charts, PRs) once it's checked off. Sets saved before
+// check-offs existed have no `done` flag and count as done.
+export const isDone = (s) => s.done !== false;
+export const doneSets = (w) => w.sets.filter(isDone);
 
-export function setSummary(s) {
-  if (isTimed(s)) {
-    const parts = [];
-    if (s.seconds != null) parts.push(duration(s.seconds));
-    if (s.distance != null) parts.push(`${num(s.distance)} ${s.distanceUnit || ''}`.trim());
-    return parts.join(' · ');
-  }
-  const r = s.reps ?? '–';
-  return s.weight != null ? `${num(s.weight)} × ${r}` : `BW × ${r}`;
+let typeMap = null, bwList = null;
+function invalidate() { typeMap = null; bwList = null; }
+export const typeOf = (name) => (typeMap ??= new Map(S.exercises.map((e) => [e.name, e.type || 'normal']))).get(name) || 'normal';
+export const isTimed = (s) => typeOf(s.exercise) === 'cardio' || typeOf(s.exercise) === 'isometric';
+
+/** Your last recorded body weight at or before `ms` (or the earliest one if none is that old). */
+export function bodyWeightAt(ms) {
+  bwList ??= S.measurements.filter((m) => m.kind === 'Body weight').sort((a, b) => a.date - b.date);
+  let v = bwList[0]?.value ?? 0;
+  for (const m of bwList) { if (m.date <= ms) v = m.value; else break; }
+  return v;
 }
 
-/** Most recent earlier session containing `exercise`. */
+/** Pounds moved per rep: weight for normal lifts, body weight + added weight for bodyweight lifts. */
+export function loadOf(s, ms) {
+  const t = typeOf(s.exercise);
+  if (t === 'bodyweight') return bodyWeightAt(ms) + (s.weight || 0);
+  if (t === 'normal') return s.weight || 0;
+  return 0;
+}
+export const setVolume = (s, ms) => loadOf(s, ms) * (s.reps || 0);
+export const volume = (w) => doneSets(w).reduce((a, s) => a + setVolume(s, w.date), 0);
+export const holdSeconds = (w) => doneSets(w).reduce((a, s) => a + (typeOf(s.exercise) === 'isometric' ? s.seconds || 0 : 0), 0);
+export const e1rm = (s, ms) => {
+  const load = loadOf(s, ms), r = s.reps || 0;
+  return load <= 0 || r <= 0 ? null : r === 1 ? load : load * (1 + r / 30);
+};
+
+export function setSummary(s, type = typeOf(s.exercise)) {
+  const added = s.weight ? `+${num(s.weight)}` : '';
+  if (type === 'cardio') {
+    const parts = [];
+    if (s.seconds != null) parts.push(clockCompact(s.seconds));
+    if (s.distance != null) parts.push(`${num(s.distance)} ${s.distanceUnit || 'mi'}`);
+    return parts.join(' · ') || '–';
+  }
+  if (type === 'isometric') return [s.seconds != null ? clockCompact(s.seconds) : '–', added && `${added} lb`].filter(Boolean).join(' · ');
+  const r = s.reps ?? 0;
+  if (type === 'bodyweight') return `BW${added ? ' ' + added : ''} × ${r}`;
+  return `${num(s.weight ?? 0)} × ${r}`;
+}
+
+export function newSet(exercise, order, setNumber, type, prev) {
+  const s = { exercise, order, setNumber, reps: null, weight: null, seconds: null, distance: null, distanceUnit: null, note: '', done: false };
+  if (type === 'cardio') { s.seconds = prev?.seconds ?? 0; s.distance = prev?.distance ?? 0; s.distanceUnit = prev?.distanceUnit || 'mi'; }
+  else if (type === 'isometric') { s.seconds = prev?.seconds ?? 0; s.weight = prev?.weight ?? 0; }
+  else { s.weight = prev?.weight ?? 0; s.reps = prev?.reps ?? 0; }
+  return s;
+}
+
+/** Workout currently in progress (started in the app and not finished). */
+export const activeWorkout = () => S.workouts.filter((w) => w.active && !w.end).sort((a, b) => b.date - a.date)[0] || null;
+
+/** All logged sets of an exercise, grouped into sessions, newest first. */
+export function exerciseSessions(name) {
+  const out = [];
+  for (const w of S.workouts) {
+    const sets = doneSets(w).filter((s) => s.exercise === name).sort((a, b) => a.setNumber - b.setNumber);
+    if (sets.length) out.push({ workout: w, date: w.date, sets });
+  }
+  return out.sort((a, b) => b.date - a.date);
+}
+
+/** Most recent earlier session containing `exercise` (checked-off sets only). */
 export function lastTime(exercise, beforeMs, excludeWorkout) {
   let best = null;
   for (const w of S.workouts) {
     if (w === excludeWorkout || w.date >= beforeMs) continue;
     if (best && w.date <= best.date) continue;
-    if (w.sets.some((s) => s.exercise === exercise)) best = w;
+    if (doneSets(w).some((s) => s.exercise === exercise)) best = w;
   }
   if (!best) return null;
-  return { date: best.date, sets: best.sets.filter((s) => s.exercise === exercise).sort((a, b) => a.setNumber - b.setNumber) };
+  return { date: best.date, sets: doneSets(best).filter((s) => s.exercise === exercise).sort((a, b) => a.setNumber - b.setNumber) };
 }
 
 export function exerciseCounts() {
   const c = new Map();
-  for (const w of S.workouts) for (const s of w.sets) c.set(s.exercise, (c.get(s.exercise) || 0) + 1);
+  for (const w of S.workouts) for (const s of w.sets) if (isDone(s)) c.set(s.exercise, (c.get(s.exercise) || 0) + 1);
   return c;
 }
 
@@ -157,8 +232,29 @@ export const getExercise = (name) => S.exercises.find((e) => e.name === name);
 export const groupOf = (name) => getExercise(name)?.group || 'Other';
 
 export async function saveExercise(e) {
+  if (!e.type) e.type = 'normal';
+  e.timed = e.type === 'cardio' || e.type === 'isometric';
   await db.put('exercises', e);
   if (!S.exercises.includes(e)) S.exercises.push(e);
+  invalidate();
+}
+
+/** Renames an exercise everywhere. If the new name already exists the two are merged. */
+export async function renameExercise(oldName, newName) {
+  newName = newName.trim();
+  if (!newName || newName === oldName) return;
+  const changed = [];
+  for (const w of S.workouts) {
+    let hit = false;
+    for (const s of w.sets) if (s.exercise === oldName) { s.exercise = newName; hit = true; }
+    if (hit) changed.push(w);
+  }
+  if (changed.length) await db.putMany('workouts', changed);
+  const def = getExercise(oldName), target = getExercise(newName);
+  await db.del('exercises', oldName);
+  S.exercises = S.exercises.filter((e) => e !== def);
+  if (!target && def) { def.name = newName; await db.put('exercises', def); S.exercises.push(def); }
+  invalidate();
 }
 
 // ---------- measurements ----------
@@ -166,10 +262,12 @@ export async function saveExercise(e) {
 export async function addMeasurement(m) {
   m.id = await db.put('measurements', m);
   S.measurements.push(m);
+  invalidate();
 }
 export async function removeMeasurement(m) {
   await db.del('measurements', m.id);
   S.measurements = S.measurements.filter((x) => x !== m);
+  invalidate();
 }
 export const measurementsOf = (kind) => S.measurements.filter((m) => m.kind === kind).sort((a, b) => a.date - b.date);
 
@@ -285,6 +383,7 @@ async function importMeasurementRows(head, rows) {
   }
   await db.putMany('measurements', add);
   S.measurements.push(...add);
+  invalidate();
   return { kind: 'measurements', added: add.length };
 }
 
@@ -296,10 +395,10 @@ export function exportCSVs() {
   const clock = (ms) => { const d = new Date(ms); const hr = d.getHours(); return `${hr % 12 || 12}:${d2(d.getMinutes())} ${hr < 12 ? 'AM' : 'PM'}`; };
   let w = 'Date,Workout Name,Start,Finish,Exercise,Set,Reps,Weight,Unit,Time,Distance,Distance Unit,Note\n';
   for (const wk of [...S.workouts].sort((a, b) => a.date - b.date)) {
-    for (const s of [...wk.sets].sort((a, b) => a.order - b.order || a.setNumber - b.setNumber)) {
+    for (const s of doneSets(wk).sort((a, b) => a.order - b.order || a.setNumber - b.setNumber)) {
       w += [day(wk.date), wk.name, clock(wk.date), wk.end ? clock(wk.end) : '', s.exercise, s.setNumber,
         s.reps ?? '', s.weight != null ? num(s.weight) : '', s.weight != null ? 'lb' : '',
-        s.seconds != null ? duration(s.seconds) : '', s.distance != null ? num(s.distance) : '',
+        s.seconds != null ? (s.seconds % 1 ? formatClock(s.seconds) : duration(s.seconds)) : '', s.distance != null ? num(s.distance) : '',
         s.distanceUnit || '', s.note || ''].map(csvEscape).join(',') + '\n';
     }
   }
@@ -342,7 +441,7 @@ export async function importBackup(text) {
     for (const p of data.photos) S.photos.push({ date: p.date, pose: p.pose, note: p.note, full: await dataURLToBlob(p.full), thumb: await dataURLToBlob(p.thumb) });
     await db.putMany('photos', S.photos);
   }
-  await ensureExercises();
+  await ensureExercises();   // also invalidates caches
   return { workouts: S.workouts.length, measurements: S.measurements.length, photos: data.photos?.length || 0 };
 }
 

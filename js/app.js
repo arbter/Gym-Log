@@ -1,7 +1,9 @@
 import { h, clear } from './util.js';
+import { runLeave } from './ui.js';
 import { init } from './store.js';
 import { mountTimer } from './timer.js';
-import { renderWorkoutList, renderWorkoutEditor } from './workouts.js';
+import { renderWorkoutList, renderWorkoutEditor, activePill } from './workouts.js';
+import { renderExercise } from './exercise.js';
 import { renderBody, renderKindHistory } from './body.js';
 import { renderPhotos } from './photos.js';
 import { renderProgress } from './progress.js';
@@ -30,12 +32,16 @@ const tabbar = document.getElementById('tabbar');
 function route() {
   const parts = (location.hash.replace(/^#\/?/, '') || 'workouts').split('/');
   const tab = parts[0];
+  runLeave();
   clear(main);
   window.scrollTo(0, 0);
   const root = h('div', { class: 'page' });
   main.append(root);
   try {
+    const pill = activePill(tab === 'workout' ? Number(parts[1]) : null);
+    if (pill) root.append(pill);
     if (tab === 'workout' && parts[1]) renderWorkoutEditor(root, parts[1]);
+    else if (tab === 'exercise' && parts[1]) renderExercise(root, decodeURIComponent(parts.slice(1).join('/')));
     else if (tab === 'body' && parts[1]) renderKindHistory(root, decodeURIComponent(parts[1]));
     else if (tab === 'body') renderBody(root);
     else if (tab === 'photos') renderPhotos(root);
@@ -46,7 +52,7 @@ function route() {
     console.error(err);
     root.append(h('pre', { class: 'error' }, String(err.stack || err)));
   }
-  const active = tab === 'workout' ? 'workouts' : TABS.some((t) => t.id === tab) ? tab : 'workouts';
+  const active = tab === 'workout' || tab === 'exercise' ? 'workouts' : TABS.some((t) => t.id === tab) ? tab : 'workouts';
   for (const a of tabbar.children) a.classList.toggle('on', a.dataset.tab === active);
 }
 

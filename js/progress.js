@@ -1,5 +1,5 @@
-import { h, clear, num, startOfDay, kindInfo, KINDS } from './util.js';
-import { S, measurementsOf, e1rm, isTimed, groupOf } from './store.js';
+import { h, clear, num, startOfDay, kindInfo, KINDS, clockCompact } from './util.js';
+import { S, measurementsOf, e1rm, groupOf, typeOf, doneSets, exerciseSessions, setVolume, setSummary } from './store.js';
 import { segmented } from './ui.js';
 import { lineChart, barList } from './charts.js';
 import { pickExercise } from './picker.js';
@@ -33,42 +33,56 @@ export function renderProgress(root) {
 
 function stat(title, value) { return h('div', { class: 'stat' }, h('div', { class: 'stat-v num' }, value), h('div', { class: 'sub' }, title)); }
 
+const METRICS = {
+  normal: { 'Est. 1RM': ['e1rm', 'lb'], 'Top weight': ['top', 'lb'], Volume: ['volume', 'lb'], 'Best reps': ['reps', 'reps'] },
+  bodyweight: { 'Best reps': ['reps', 'reps'], 'Est. 1RM': ['e1rm', 'lb'], 'Added weight': ['top', 'lb'], Volume: ['volume', 'lb'] },
+  isometric: { 'Longest hold': ['longest', 'sec'], 'Total time': ['total', 'sec'] },
+  cardio: { Distance: ['distance', ''], Time: ['total', 'sec'] },
+};
+
 function lifts(el, redraw) {
-  const sets = [];
-  for (const w of S.workouts) for (const s of w.sets) if (s.exercise === state.exercise) sets.push({ ...s, date: w.date });
-  sets.sort((a, b) => a.date - b.date);
+  const type = typeOf(state.exercise);
+  const metrics = METRICS[type];
+  if (!metrics[state.metric]) state.metric = Object.keys(metrics)[0];
 
   const byDay = new Map();
-  for (const s of sets) {
-    const k = startOfDay(s.date);
-    const d = byDay.get(k) || { t: k, e1rm: 0, top: 0, volume: 0, reps: 0 };
-    const est = e1rm(s);
-    if (est) d.e1rm = Math.max(d.e1rm, est);
-    if (s.weight) d.top = Math.max(d.top, s.weight);
-    d.volume += (s.weight || 0) * (s.reps || 0);
-    d.reps = Math.max(d.reps, s.reps || 0);
+  for (const se of exerciseSessions(state.exercise)) {
+    const k = startOfDay(se.date);
+    const d = byDay.get(k) || { t: k, e1rm: 0, top: 0, volume: 0, reps: 0, longest: 0, total: 0, distance: 0 };
+    for (const set of se.sets) {
+      const est = e1rm(set, se.date);
+      if (est && type !== 'isometric' && type !== 'cardio') d.e1rm = Math.max(d.e1rm, est);
+      if (set.weight) d.top = Math.max(d.top, set.weight);
+      d.volume += setVolume(set, se.date);
+      d.reps = Math.max(d.reps, set.reps || 0);
+      d.longest = Math.max(d.longest, set.seconds || 0);
+      d.total += set.seconds || 0;
+      d.distance += set.distance || 0;
+    }
     byDay.set(k, d);
   }
   const sessions = [...byDay.values()].sort((a, b) => a.t - b.t);
-  const bodyweightOnly = sessions.length && sessions.every((s) => s.top === 0);
-  const metrics = { 'Est. 1RM': ['e1rm', 'lb'], 'Top weight': ['top', 'lb'], Volume: ['volume', 'lb'], 'Best reps': ['reps', 'reps'] };
-  if (bodyweightOnly && state.metric !== 'Best reps') state.metric = 'Best reps';
+  if (type === 'bodyweight' && sessions.length && sessions.every((x) => x.top === 0) && state.metric === 'Est. 1RM') state.metric = 'Best reps';
   const [key, unit] = metrics[state.metric];
   const c = cutoff(state.range);
-  const pts = sessions.filter((s) => (c == null || s.t >= c) && s[key] > 0).map((s) => ({ t: s.t, v: s[key] }));
+  const pts = sessions.filter((x) => (c == null || x.t >= c) && x[key] > 0).map((x) => ({ t: x.t, v: x[key] }));
 
-  const heaviest = sets.filter((s) => s.weight && s.reps).sort((a, b) => b.weight - a.weight || b.reps - a.reps)[0];
-  const best1rm = Math.max(0, ...sessions.map((s) => s.e1rm));
+  const all = exerciseSessions(state.exercise).flatMap((se) => se.sets);
+  const heaviest = all.filter((x) => x.reps).sort((a, b) => (b.weight || 0) - (a.weight || 0) || b.reps - a.reps)[0];
+  const best1rm = Math.max(0, ...sessions.map((x) => x.e1rm));
+  const stats = type === 'normal' || type === 'bodyweight'
+    ? [stat('Sessions', sessions.length), stat('Best est. 1RM', best1rm ? `${Math.round(best1rm)} lb` : '—'), stat(type === 'bodyweight' ? 'Most added' : 'Heaviest set', heaviest ? setSummary(heaviest, type) : '—')]
+    : type === 'isometric'
+      ? [stat('Sessions', sessions.length), stat('Longest hold', clockCompact(Math.max(0, ...sessions.map((x) => x.longest)))), stat('Total held', clockCompact(sessions.reduce((a, x) => a + x.total, 0)))]
+      : [stat('Sessions', sessions.length), stat('Total distance', num(sessions.reduce((a, x) => a + x.distance, 0))), stat('Total time', clockCompact(sessions.reduce((a, x) => a + x.total, 0)))];
 
   el.append(
-    h('button', { class: 'picker-btn', onclick: async () => { const p = await pickExercise({ title: 'Choose lift', allowCreate: false }); if (p) { state.exercise = p.name; redraw(); } } },
+    h('button', { class: 'picker-btn', onclick: async () => { const p = await pickExercise({ title: 'Choose exercise', allowCreate: false }); if (p) { state.exercise = p.name; redraw(); } } },
       h('span', {}, state.exercise), h('span', { class: 'sub' }, '⌄')),
     segmented(Object.keys(metrics), state.metric, (v) => { state.metric = v; redraw(); }),
     h('div', { class: 'card pad' }, pts.length >= 2 ? lineChart(pts, { unit }) : h('p', { class: 'sub center' }, 'Not enough sessions in this range for this metric.')),
-    h('div', { class: 'stats' },
-      stat('Sessions', sessions.length),
-      stat('Best est. 1RM', best1rm ? `${Math.round(best1rm)} lb` : '—'),
-      stat('Heaviest set', heaviest ? `${num(heaviest.weight)} × ${heaviest.reps}` : '—')));
+    h('div', { class: 'stats' }, stats),
+    h('a', { class: 'btn', href: `#/exercise/${encodeURIComponent(state.exercise)}` }, 'See every set'));
 }
 
 function muscles(el) {
@@ -77,9 +91,9 @@ function muscles(el) {
   let first = Infinity;
   for (const w of S.workouts) {
     if (c != null && w.date < c) continue;
-    for (const s of w.sets) {
+    for (const s of doneSets(w)) {
       const g = groupOf(s.exercise);
-      if (g === 'Cardio') continue;
+      if (g === 'Cardio' || typeOf(s.exercise) === 'cardio') continue;
       counts.set(g, (counts.get(g) || 0) + 1);
       first = Math.min(first, w.date);
     }

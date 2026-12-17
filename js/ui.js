@@ -1,12 +1,15 @@
 import { h, clear } from './util.js';
 
 /** Bottom sheet. `build(close)` returns the sheet body. Resolves when closed. */
-export function sheet(title, build, { onClose } = {}) {
+export function sheet(title, build, { onClose, tall = false } = {}) {
   const overlay = h('div', { class: 'overlay' });
-  const panel = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title });
+  const panel = h('div', { class: 'sheet' + (tall ? ' tall' : ''), role: 'dialog', 'aria-label': title });
+  const vv = window.visualViewport;
+  const fit = () => { if (vv) { overlay.style.top = `${vv.offsetTop}px`; overlay.style.height = `${vv.height}px`; } };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   const close = () => {
     document.removeEventListener('keydown', onKey);
+    vv?.removeEventListener('resize', fit); vv?.removeEventListener('scroll', fit);
     if (!overlay.classList.contains('show')) return;
     overlay.classList.remove('show');
     setTimeout(() => overlay.remove(), 180);
@@ -21,6 +24,7 @@ export function sheet(title, build, { onClose } = {}) {
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
   document.body.append(overlay);
   document.addEventListener('keydown', onKey);
+  vv?.addEventListener('resize', fit); vv?.addEventListener('scroll', fit); fit();
   document.body.classList.add('noscroll');
   requestAnimationFrame(() => overlay.classList.add('show'));
   return close;
@@ -92,3 +96,8 @@ export async function saveFile(name, blob) {
 export function empty(title, text) {
   return h('div', { class: 'empty' }, h('h3', {}, title), text && h('p', {}, text));
 }
+
+/** Cleanup callbacks run when the router leaves a page (stop timers, etc.). */
+const leaveFns = [];
+export const onLeave = (fn) => { leaveFns.push(fn); };
+export const runLeave = () => { while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
